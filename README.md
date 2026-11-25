@@ -27,7 +27,6 @@ python -m preproc run --input D:/datos/pornography2k --dataset pornography2k \
 - `--gpu -1`: TransNet V2 en CPU dentro de cada trabajador. `--workers 0`: sin paralelismo.
 - La corrida se puede reanudar: un video con `meta/<id>.json` y el mismo hash de configuración se omite. `--force` reprocesa.
 - `python -m preproc report --output salida --dataset pornography2k` regenera el resumen y las estadísticas.
-
 Desde Python:
 
 ```python
