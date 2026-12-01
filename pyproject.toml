@@ -20,6 +20,7 @@ parquet = ["pyarrow>=12"]
 
 [project.scripts]
 preproc = "preproc.cli:main"
+preproc-variants = "preproc_variants.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["preproc*"]
+include = ["preproc*"]   # incluye preproc_variants

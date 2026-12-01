@@ -1,0 +1,66 @@
+# preproc_variants — variantes de control del resumen
+
+Genera, para cada video, **el mismo número de miniclips N_V que el resumen** (`seleccion.miniclips` de `meta/<id>.json`), pero con posiciones elegidas sin criterio:
+
+- `uniforme`: N_V ventanas centradas en N_V tramos iguales del video.
+- `aleatorio`: N_V ventanas al azar, sin solaparse si caben, con una semilla por video (SHA-256 de `"<semilla>:<id>"`).
+
+Se usa el video completo decodificado a 25 fps (índices 0 … T−1, T = `cuadros.paso1`), sin filtrado, TransNet ni pHash. Cada miniclip tiene 32 cuadros con r = 2 (L = 64). Con 32 ≤ T < 64 se usa r = 1, y con T < 32 el respaldo del resumen (`preproc.selection.uniform_indices`).
+
+La extracción y la codificación son las del resumen (`preproc.pipeline.iter_miniclip_frames` + `preproc.storage.ClipWriter`): 224 × 224, H.264 yuv420p, con el crf y el preset de `config.yaml`, y 25 / r fps de reproducción. Antes de empezar se comprueba que ese formato coincide con el `salida.formato` de los metas del resumen.
+
+## Requisitos
+
+Instala el paquete `preproc` desde `preprocesamiento/` con `pip install -e preprocesamiento`; incluye `preproc_variants`. Necesita ffmpeg con libx264. No requiere TransNet ni GPU.
+
+## Generar las dos variantes en los dos conjuntos
+
+`--videos` es la misma carpeta que se pasó como `--input` al resumen: se une con el campo `ruta` de cada meta.
+
+```bash
+python -m preproc_variants generate --dataset pornographic2k --variant ambas \
+    --summary resumen/pornographic2k --videos /content/pornography2k \
+    --output variantes --config config.yaml --seed 2026 --workers 8
+
+python -m preproc_variants generate --dataset ldsp --variant ambas \
+    --summary resumen/ldsp --videos /content/lspd \
+    --output variantes --config config.yaml --seed 2026 --workers 8
+```
+
+`generate` se puede reanudar: si un video ya tiene su meta con el mismo `config_hash`, N_V correcto y todos sus mp4, se omite. Con `--force` se regenera. Al terminar cada variante se ejecuta la verificación.
+
+## Solo verificar
+
+```bash
+python -m preproc_variants verify --dataset pornographic2k --variant ambas \
+    --summary resumen/pornographic2k --output variantes --config config.yaml --seed 2026
+python -m preproc_variants verify --dataset ldsp --variant ambas \
+    --summary resumen/ldsp --output variantes --config config.yaml --seed 2026
+```
+
+La verificación sale con código 1 si falla alguna de estas comprobaciones:
+
+1. N_V de cada video igual al del resumen.
+2. 32 índices por miniclip en `[0, T)`, con paso r constante (salvo el respaldo).
+3. Los N_V mp4 de cada video están en disco.
+4. El total de miniclips del conjunto es igual al del resumen.
+5. Los totales por clase son iguales a los del resumen.
+6. Al recalcular las posiciones con la misma semilla se obtiene el meta guardado.
+
+Los totales de referencia se calculan desde los metas del resumen, no se escriben en el código.
+
+## Salida
+
+```
+variantes/<conjunto>/<variante>/
+    meta/<id>.json                               # mismo esquema que el resumen + variante, semilla,
+                                                 # solapamiento, nv_resumen, meta_resumen
+    miniclips/<id>/<id>_<orden:03d>.mp4
+    estadisticas_<conjunto>_<variante>.json
+    comparacion_nv_<conjunto>_<variante>.csv     # id, conjunto, clase, T, nv_resumen, nv_variante,
+                                                 # coincide, r, solapamiento, respaldo
+    errores_<conjunto>_<variante>.log
+    logs/
+```
+
+Las salidas del resumen solo se leen; nunca se modifican.
