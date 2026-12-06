@@ -1,8 +1,9 @@
 """``VideoStudy``: el resumen de ``preproc`` sobre un solo video, procedimiento por procedimiento.
 
 Cada ``run_*`` llama a las mismas funciones que ``preproc.process_video``, guarda el
-resultado, describe lo que hizo y (con ``show=True``) muestra los cuadros
-involucrados. Volver a ejecutar un procedimiento invalida los siguientes.
+resultado y (con ``show=True``) muestra solo imágenes: los cuadros involucrados con
+la información dibujada sobre ellos. No imprime texto. Volver a ejecutar un
+procedimiento invalida los siguientes.
 """
 from __future__ import annotations
 
@@ -105,7 +106,7 @@ class VideoStudy:
 
     # ------------------------------------------------------------------ procedimientos
 
-    def run_decoding(self, show: bool = True, **view: Any) -> DecodingResult:
+    def run_decoding(self, show: bool = True, **view: Any) -> None:
         """Decodificación: ffprobe + pasada de análisis a ``fps`` (gris de baja resolución y 48×27)."""
         t = perf_counter()
         info = probe(self.path, self.ff)
@@ -116,12 +117,10 @@ class VideoStudy:
         self.frames = FrameStore(self.path, self.ff, self.cfg.fps, info, len(analysis.gray),
                                  width=self.display_width, threads=self.threads)
         self._invalidate_after("decoding")
-        self.display.markdown(views_decoding.describe(self))
         if show:
             self.show_decoding(**view)
-        return self.decoding
 
-    def run_frame_filtering(self, show: bool = True, **view: Any) -> FrameFilteringResult:
+    def run_frame_filtering(self, show: bool = True, **view: Any) -> None:
         """Filtrado de cuadros: negros/uniformes y pantallas fijas → segmentos."""
         d = self._need("decoding")
         t = perf_counter()
@@ -134,12 +133,10 @@ class VideoStudy:
         runs.sort(key=lambda r: (r.start, r.reason))
         self.frame_filtering = FrameFilteringResult(filt, mean, std, diff, runs, elapsed)
         self._invalidate_after("frame_filtering")
-        self.display.markdown(views_filtering.describe(self))
         if show:
             self.show_frame_filtering(**view)
-        return self.frame_filtering
 
-    def run_shot_detection(self, show: bool = True, **view: Any) -> ShotDetectionResult:
+    def run_shot_detection(self, show: bool = True, **view: Any) -> None:
         """Detección de tomas: TransNet V2 por segmento → tomas → ventanas candidatas."""
         d = self._need("decoding")
         ffr = self._need("frame_filtering")
@@ -161,12 +158,10 @@ class VideoStudy:
         self.shot_detection = ShotDetectionResult(probs, line, shots, windows, short, transitions,
                                                   L, T, sc.short_shot_windows, elapsed)
         self._invalidate_after("shot_detection")
-        self.display.markdown(views_shots.describe(self))
         if show:
             self.show_shot_detection(**view)
-        return self.shot_detection
 
-    def run_redundancy_removal(self, show: bool = True, **view: Any) -> RedundancyRemovalResult:
+    def run_redundancy_removal(self, show: bool = True, **view: Any) -> None:
         """Eliminación de redundancia: pHash de cada ventana contra la última conservada de su toma."""
         d = self._need("decoding")
         sd = self._need("shot_detection")
@@ -188,12 +183,10 @@ class VideoStudy:
             short_kept=short_kept, threshold=float(sc.hamming_threshold), seconds=elapsed,
         )
         self._invalidate_after("redundancy_removal")
-        self.display.markdown(views_redundancy.describe(self))
         if show:
             self.show_redundancy_removal(**view)
-        return self.redundancy_removal
 
-    def run_miniclips(self, show: bool = True, **view: Any) -> MiniclipsResult:
+    def run_miniclips(self, show: bool = True, **view: Any) -> None:
         """Miniclips: cada candidata conservada → T índices con separación r (o respaldo N = 0)."""
         d = self._need("decoding")
         sd = self._need("shot_detection")
@@ -202,10 +195,8 @@ class VideoStudy:
         sel = plan_miniclips(sd.all_candidates, rr.kept, sd.shots, d.gray, self.cfg.summary)
         self.miniclips = MiniclipsResult(sel.miniclips, sel.case, perf_counter() - t)
         self._invalidate_after("miniclips")
-        self.display.markdown(views_miniclips.describe(self))
         if show:
             self.show_miniclips(**view)
-        return self.miniclips
 
     def run_swin_input(
         self,
@@ -214,7 +205,7 @@ class VideoStudy:
         clips_dir: str | Path | None = None,
         keep_frames: int | None = None,
         **view: Any,
-    ) -> SwinInputResult:
+    ) -> None:
         """Entrada de Swin: extracción a ``size × size``, verificación de alineación y normalización.
 
         ``clips_dir``: escribe cada miniclip como .mp4 (mismo formato que ``preproc``).
@@ -256,10 +247,8 @@ class VideoStudy:
             warnings.append(f"posible desalineación entre pasadas: error {result.alignment_max:.2f} > "
                             f"tolerancia {result.tolerance:.2f}")
         self.swin_input = result
-        self.display.markdown(views_swin.describe(self))
         if show:
             self.show_swin_input(**view)
-        return result
 
     def run_all(self, show: bool = True, **swin: Any) -> None:
         self.run_decoding(show)
@@ -268,7 +257,6 @@ class VideoStudy:
         self.run_redundancy_removal(show)
         self.run_miniclips(show)
         self.run_swin_input(show, **swin)
-        self.summary()
 
     # ------------------------------------------------------------------ vistas
 
@@ -329,7 +317,9 @@ class VideoStudy:
     # ------------------------------------------------------------------ resumen
 
     def summary(self) -> dict[str, Any]:
-        """Cuadros y conteos tras cada procedimiento (mismos campos que el JSON de ``preproc``)."""
+        """Cuadros y conteos tras cada procedimiento (mismos campos que el JSON de ``preproc``).
+
+        Solo devuelve el diccionario; no muestra nada."""
         d = self._need("decoding")
         ffr, sd, rr, mc = self.frame_filtering, self.shot_detection, self.redundancy_removal, self.miniclips
         T = self.cfg.summary.frames_per_clip
@@ -351,10 +341,6 @@ class VideoStudy:
         if mc is not None:
             frames.update(miniclips=len(mc.miniclips) * T, miniclips_unicos=mc.n_unique)
             counts.update(miniclips=len(mc.miniclips), respaldo=mc.case)
-        self.display.markdown("### Resumen del video")
-        self.display.table(["etapa", "cuadros", "% de la decodificación"],
-                           [[k, v, f"{100 * v / d.n_frames:.1f} %"] for k, v in frames.items()])
-        self.display.table(["conteo", "valor"], [[k, v] for k, v in counts.items()])
         return {"cuadros": frames, "conteos": counts}
 
     # ------------------------------------------------------------------ internos

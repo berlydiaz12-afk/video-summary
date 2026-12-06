@@ -11,7 +11,7 @@ from scipy.fft import dct
 from preproc.phash import HASH_SIZE, RESIZE, _area_matrix, hamming, phash
 
 from .imaging import RED, bit_grid, heatmap, hconcat, labeled, resize_to, vconcat
-from .views_common import analysis_gray_tile, frame_tile, timecode
+from .views_common import analysis_gray_tile, frame_tile, timecode, with_title
 
 if TYPE_CHECKING:
     from .study import VideoStudy
@@ -69,14 +69,12 @@ def stages_row(study: "VideoStudy", index: int, cell: int = 160) -> tuple[np.nda
 def show(study: "VideoStudy", frame: int, other: int | None = None) -> None:
     disp = study.display
     row, st = stages_row(study, frame)
-    disp.markdown(f"#### pHash del cuadro {frame}\nEl gris de análisis se reduce a 32×32 promediando por área, se"
-                  " aplica la DCT 2D, se toman las 8×8 frecuencias más bajas y cada bit vale 1 si su coeficiente"
-                  " supera la mediana del bloque (la mediana incluye el coeficiente DC).")
     if other is None:
-        disp.image(row, f"phash_{frame}")
+        disp.image(with_title(row, f"pHash del cuadro {frame}"), f"phash_{frame}")
         return
     row2, st2 = stages_row(study, other)
     diff = st.bits != st2.bits
     d = hamming(st.value, st2.value)
     xor = labeled(bit_grid(st2.bits, cell=20, highlight=diff), [f"bits distintos: {d} de 64", "(rojo)"])
-    disp.image(vconcat([row, row2, xor], pad=12), f"phash_{frame}_vs_{other}")
+    disp.image(with_title(vconcat([row, row2, xor], pad=12), f"pHash: cuadro {frame} vs cuadro {other}",
+                          f"distancia de Hamming {d} de 64"), f"phash_{frame}_vs_{other}")

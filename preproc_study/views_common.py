@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Sequence
 
 import numpy as np
 
-from .imaging import Line, as_rgb, labeled, resize_to, resize_to_width
+from .imaging import Line, as_rgb, labeled, resize_to, resize_to_width, title, vconcat
 
 if TYPE_CHECKING:
     from .study import VideoStudy
@@ -77,8 +77,13 @@ def pick_three(start: int, end: int) -> list[int]:
 
 
 def shown_note(shown: int, total: int, what: str) -> str:
-    if total == 0:
-        return f"*No hay {what}.*"
-    if shown < total:
-        return f"*Se muestran {shown} de {total} {what}.*"
-    return f"*{total} {what}.*"
+    """Texto corto para el título de una imagen: ``(3 de 10 tramos)``."""
+    return f"({shown} de {total} {what})" if shown < total else f"({total} {what})"
+
+
+def with_title(body: np.ndarray, *lines: str, color: tuple[int, int, int] = (0, 0, 0)) -> np.ndarray:
+    """Antepone a la imagen una o más franjas de título (la primera más grande)."""
+    width = body.shape[1]
+    bars = [title(line, width, font_scale=0.55 if k == 0 else 0.42, color=color if k == 0 else (0, 0, 0))
+            for k, line in enumerate(lines) if line]
+    return vconcat([*bars, body], pad=0) if bars else body
