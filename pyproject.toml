@@ -17,6 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 parquet = ["pyarrow>=12"]
+study = ["opencv-python-headless>=4.5", "ipython>=8"]
 
 [project.scripts]
 preproc = "preproc.cli:main"
