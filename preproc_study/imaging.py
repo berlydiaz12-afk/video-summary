@@ -86,57 +86,12 @@ def labeled(
 
 def title(text: str, width: int, *, font_scale: float = 0.55, color: tuple[int, int, int] = BLACK,
           background: tuple[int, int, int] = LIGHT) -> np.ndarray:
-    """Franja de título del ancho indicado; si el texto no cabe, se parte en varias líneas."""
-    width = max(width, 10)
-    pieces = _wrap(ascii_text(text), width - 8, font_scale)
+    """Franja de título del ancho indicado."""
+    text = ascii_text(text)
     (_, th), base = cv2.getTextSize("Ag", FONT, font_scale, 1)
-    line_h = th + base + 6
-    canvas = np.full((line_h * len(pieces) + 4, width, 3), background, dtype=np.uint8)
-    for k, piece in enumerate(pieces):
-        cv2.putText(canvas, _fit(piece, width - 8, font_scale), (4, k * line_h + th + 5), FONT, font_scale,
-                    color, 1, cv2.LINE_AA)
+    canvas = np.full((th + base + 10, max(width, 10), 3), background, dtype=np.uint8)
+    cv2.putText(canvas, _fit(text, width - 8, font_scale), (4, th + 5), FONT, font_scale, color, 1, cv2.LINE_AA)
     return canvas
-
-
-def text_block(
-    lines: Sequence[Line],
-    width: int,
-    height: int | None = None,
-    *,
-    font_scale: float = 0.45,
-    thickness: int = 1,
-    background: tuple[int, int, int] = WHITE,
-) -> np.ndarray:
-    """Recuadro de texto (las líneas largas se parten); ``height`` fija el alto para alinearlo con cuadros."""
-    (_, th), base = cv2.getTextSize("Ag", FONT, font_scale, thickness)
-    line_h = th + base + 6
-    rows: list[tuple[str, tuple[int, int, int]]] = []
-    for item in lines:
-        text, color = (item, BLACK) if isinstance(item, str) else item
-        rows += [(piece, color) for piece in _wrap(ascii_text(text), width - 12, font_scale)]
-    h = height or line_h * len(rows) + 10
-    canvas = np.full((h, width, 3), background, dtype=np.uint8)
-    y = 6 + th
-    for text, color in rows:
-        if y > h - 2:
-            break
-        cv2.putText(canvas, text, (6, y), FONT, font_scale, color, thickness, cv2.LINE_AA)
-        y += line_h
-    return canvas
-
-
-def _wrap(text: str, width: int, font_scale: float) -> list[str]:
-    out: list[str] = []
-    cur = ""
-    for word in text.split(" "):
-        cand = f"{cur} {word}".strip()
-        if cur and cv2.getTextSize(cand, FONT, font_scale, 1)[0][0] > width:
-            out.append(cur)
-            cur = word
-        else:
-            cur = cand
-    out.append(cur)
-    return out
 
 
 def hconcat(images: Sequence[np.ndarray], pad: int = 4, bg: int = 255) -> np.ndarray:

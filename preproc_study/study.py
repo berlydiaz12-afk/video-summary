@@ -64,7 +64,7 @@ class VideoStudy:
         detector: ``TransNetDetector`` ya cargado; si es None se crea al detectar tomas.
         device: dispositivo para el detector creado aquí (None = ``cuda:0`` si hay, si no ``cpu``).
         display_width: ancho de los cuadros reales que se muestran (el alto respeta la proporción).
-        save_dir: si se indica, cada imagen se guarda como PNG junto con ``reporte.md``.
+        save_dir: si se indica, cada imagen se guarda además como PNG.
     """
 
     def __init__(

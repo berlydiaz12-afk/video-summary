@@ -13,7 +13,6 @@ Uso (Jupyter/Colab)::
     s.run_redundancy_removal()
     s.run_miniclips()
     s.run_swin_input()
-    s.summary()
 """
 from .frame_store import FrameStore
 from .phash_view import hash_bits, phash_stages
