@@ -5,8 +5,10 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from contextlib import ExitStack
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from preproc.config import Config
 from preproc.ffmpeg_io import FfmpegInfo, probe
@@ -151,6 +153,15 @@ def playback_fps(cfg: Config, clip: ClipPlan) -> float:
     return cfg.fps / (clip.stride or STRIDE)
 
 
+@dataclass(frozen=True)
+class VariantJob:
+    """Lo que una variante escribe para un video: su meta (sin ``salida``), sus posiciones y su carpeta."""
+
+    meta: dict[str, Any]
+    plan: PositionPlan
+    layout: OutputLayout
+
+
 def export_video(
     video_path: str | Path,
     meta: dict[str, Any],
@@ -160,28 +171,64 @@ def export_video(
     ff: FfmpegInfo,
     threads: int = 0,
 ) -> None:
-    """Extrae y codifica los miniclips con ``iter_miniclip_frames`` y ``ClipWriter`` (las rutinas del resumen).
+    """Exporta una sola variante de un video (ver ``export_video_variants``)."""
+    export_video_variants(video_path, [VariantJob(meta, plan, layout)], cfg, ff, threads)
 
-    Escribe ``miniclips/<id>/<id>_<orden>.mp4`` y ``meta/<id>.json``; si algo falla no queda salida a medias.
+
+def export_video_variants(
+    video_path: str | Path,
+    jobs: Sequence[VariantJob],
+    cfg: Config,
+    ff: FfmpegInfo,
+    threads: int = 0,
+) -> None:
+    """Exporta varias variantes de un video con **una sola** decodificación.
+
+    Los miniclips de todas las variantes se piden juntos a ``iter_miniclip_frames`` (la
+    misma extracción del resumen: ``fps=25,select=…``, escalado y RGB) y cada uno se
+    codifica con el ``ClipWriter`` de su variante. Se ordenan por su último cuadro, que
+    es el orden en que la extracción los completa, para que ningún cuadro quede en
+    memoria más de lo necesario. Dentro de cada variante el orden sigue siendo 0, 1, 2…
+
+    Cada variante escribe ``miniclips/<id>/<id>_<orden>.mp4`` y ``meta/<id>.json`` en su
+    carpeta; si algo falla, ninguna variante sin publicar queda a medias.
     """
+    if not jobs:
+        return
+    ids = {job.meta["id"] for job in jobs}
+    if len(ids) != 1:
+        raise ValueError(f"las variantes deben ser del mismo video, se recibieron {sorted(ids)}")
     video_path = Path(video_path)
     if not video_path.is_file():
         raise VideoFailed(f"no existe el video original: {video_path}")
     info = probe(video_path, ff)
-    expected = (meta.get("original") or {}).get("duracion_s")
+    expected = (jobs[0].meta.get("original") or {}).get("duracion_s")
     if expected and info.duration and abs(info.duration - expected) > DURATION_TOLERANCE_S:
         raise VideoFailed(
             f"la duración ({info.duration:.3f} s) no coincide con la del resumen ({expected:.3f} s): "
             "¿es el mismo archivo?"
         )
+
+    # (variante, orden, miniclip). Dentro de una variante el último cuadro no decrece con el
+    # orden (inicios ordenados y r común), así que este orden respeta 0, 1, 2… por variante.
+    entries = [(j, k, clip) for j, job in enumerate(jobs) for k, clip in enumerate(job.plan.clips)]
+    entries.sort(key=lambda e: (e[2].frames[-1], e[0], e[1]))
     clips = [
-        Miniclip(c.frames, -1, meta["variante"], k, 0.0, c.fallback)  # toma y movimiento no aplican
-        for k, c in enumerate(plan.clips)
+        Miniclip(clip.frames, -1, jobs[j].meta["variante"], k, 0.0, clip.fallback)  # toma y movimiento no aplican
+        for j, k, clip in entries
     ]
-    with ClipWriter(layout, meta["id"], ff, crf=cfg.output.crf, preset=cfg.output.preset) as writer:
-        for k, frames in iter_miniclip_frames(video_path, ff, cfg, info, clips, threads):
-            writer.write(k, frames, playback_fps(cfg, plan.clips[k]))
-        writer.commit(meta)
+    with ExitStack() as stack:
+        writers = [
+            stack.enter_context(
+                ClipWriter(job.layout, job.meta["id"], ff, crf=cfg.output.crf, preset=cfg.output.preset)
+            )
+            for job in jobs
+        ]
+        for pos, frames in iter_miniclip_frames(video_path, ff, cfg, info, clips, threads):
+            j, k, clip = entries[pos]
+            writers[j].write(k, frames, playback_fps(cfg, clip))
+        for writer, job in zip(writers, jobs):
+            writer.commit(job.meta)
 
 
 def is_video_done(layout: OutputLayout, video: SummaryVideo, config_hash: str) -> bool:

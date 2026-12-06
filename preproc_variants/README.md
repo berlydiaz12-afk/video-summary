@@ -27,6 +27,8 @@ python -m preproc_variants generate --dataset ldsp --variant ambas \
     --output variantes --config config.yaml --seed 2026 --workers 8
 ```
 
+Con `--variant ambas`, cada video se decodifica **una sola vez**: los miniclips de las dos variantes se extraen en la misma pasada de ffmpeg y cada uno se codifica en la carpeta de su variante. La decodificación del video completo es lo más caro, así que conviene generar siempre las dos variantes juntas.
+
 `generate` se puede reanudar: si un video ya tiene su meta con el mismo `config_hash`, N_V correcto y todos sus mp4, se omite. Con `--force` se regenera. Al terminar cada variante se ejecuta la verificación.
 
 ## Solo verificar

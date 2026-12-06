@@ -1,7 +1,12 @@
-"""Generación de una variante para todos los videos de un conjunto (en paralelo y reanudable)."""
+"""Generación de las variantes para todos los videos de un conjunto (en paralelo y reanudable).
+
+Cada video se decodifica **una sola vez** para todas las variantes que le falten:
+``export_video_variants`` reparte los miniclips extraídos entre las carpetas de cada variante.
+"""
 
 from __future__ import annotations
 
+import logging
 import multiprocessing as mp
 import os
 import time
@@ -9,9 +14,8 @@ import traceback
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass
-from logging import Logger
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from tqdm import tqdm
 
@@ -25,9 +29,11 @@ from preproc.structs import VideoFailed
 from .export import (
     DEFAULT_SEED,
     SUMMARY_FPS,
+    VARIANTS,
+    VariantJob,
     build_variant_meta,
     check_variant,
-    export_video,
+    export_video_variants,
     is_video_done,
     plan_positions,
     variant_config_hash,
@@ -36,15 +42,20 @@ from .export import (
 from .summary_index import SummaryVideo, config_hash_groups, load_summary
 
 
+@dataclass(frozen=True)
+class Task:
+    video: SummaryVideo
+    variants: tuple[str, ...]   # variantes que le faltan a este video
+
+
 @dataclass
 class WorkerState:
     cfg: Config
     ff: FfmpegInfo
-    layout: OutputLayout
+    layouts: dict[str, OutputLayout]
+    config_hashes: dict[str, str]
     videos_dir: str
-    variant: str
     seed: int
-    config_hash: str
     threads: int
 
 
@@ -82,18 +93,36 @@ def generate_variant(
     videos_dir: str | Path,
     output_root: str | Path,
     config_path: str | Path,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Una sola variante (ver ``generate_variants``). Devuelve sus contadores."""
+    result = generate_variants(dataset, [variant], summary_dir, videos_dir, output_root, config_path, **kwargs)
+    return result[variant]
+
+
+def generate_variants(
+    dataset: str,
+    variants: Sequence[str],
+    summary_dir: str | Path,
+    videos_dir: str | Path,
+    output_root: str | Path,
+    config_path: str | Path,
     *,
     seed: int = DEFAULT_SEED,
     workers: int | None = None,
     force: bool = False,
     log_level: str = "INFO",
-) -> dict[str, Any]:
-    """Genera ``<output_root>/<conjunto>/<variante>/`` con el N_V del resumen en cada video.
+) -> dict[str, dict[str, Any]]:
+    """Genera ``<output_root>/<conjunto>/<variante>/`` para cada variante, con el N_V del resumen en cada video.
 
-    Un video fallido se registra en ``errores_<conjunto>_<variante>.log`` y no detiene
-    el lote; la verificación posterior falla si queda alguno sin generar.
+    Cada video se decodifica una vez para todas las variantes que le falten. Un video
+    fallido se registra en ``errores_<conjunto>_<variante>.log`` de cada variante afectada
+    y no detiene el lote; la verificación posterior falla si queda alguno sin generar.
+    Devuelve ``{variante: {generados, fallidos, omitidos, config_hash}}``.
     """
-    check_variant(variant)
+    variants = tuple(dict.fromkeys(check_variant(v) for v in variants))
+    if not variants:
+        raise ValueError(f"no se indicó ninguna variante ({', '.join(VARIANTS)})")
     videos_dir = Path(videos_dir)
     if not videos_dir.is_dir():
         raise FileNotFoundError(f"no existe la carpeta de videos originales: {videos_dir}")
@@ -104,61 +133,81 @@ def generate_variant(
     videos = load_summary(summary_dir)
     check_output_format(videos, cfg)
 
-    layout = variant_layout(output_root, dataset, variant)
-    log = setup_logging(layout, log_level)
-    chash = variant_config_hash(cfg, variant, seed)
-    hashes, others = config_hash_groups(videos)
-    log.info("variante %s, conjunto %s, config_hash %s, semilla %s", variant, dataset, chash, seed)
-    log.info("resumen %s: %d videos, config_hash %s", Path(summary_dir).resolve(), len(videos), hashes)
+    layouts = {v: variant_layout(output_root, dataset, v) for v in variants}
+    log = _setup_logging(list(layouts.values()), log_level)
+    hashes = {v: variant_config_hash(cfg, v, seed) for v in variants}
+    summary_hashes, others = config_hash_groups(videos)
+    log.info("conjunto %s, variantes %s, config_hash %s, semilla %s", dataset, ", ".join(variants), hashes, seed)
+    log.info("resumen %s: %d videos, config_hash %s", Path(summary_dir).resolve(), len(videos), summary_hashes)
     for h, ids in others.items():
         log.info("%d videos del resumen con config_hash %s (se usa su N_V tal cual)", len(ids), h)
     own = preproc_config_hash(cfg)
-    if own not in hashes:
+    if own not in summary_hashes:
         log.warning("config.yaml (hash %s) no coincide con el del resumen %s; el formato de salida sí coincide",
-                    own, sorted(hashes))
+                    own, sorted(summary_hashes))
 
-    pending = [v for v in videos if force or not is_video_done(layout, v, chash)]
-    skipped = len(videos) - len(pending)
-    log.info("%d videos, %d ya generados, %d pendientes", len(videos), skipped, len(pending))
+    tasks: list[Task] = []
+    counts = {v: {"generados": 0, "fallidos": 0, "omitidos": 0, "config_hash": hashes[v]} for v in variants}
+    for video in videos:
+        missing = tuple(v for v in variants if force or not is_video_done(layouts[v], video, hashes[v]))
+        for v in variants:
+            if v not in missing:
+                counts[v]["omitidos"] += 1
+        if missing:
+            tasks.append(Task(video, missing))
+    decodes_saved = sum(len(t.variants) - 1 for t in tasks)
+    log.info("%d videos, %d por procesar (%d decodificaciones ahorradas al compartir la pasada); omitidos %s",
+             len(videos), len(tasks), decodes_saved, {v: c["omitidos"] for v, c in counts.items()})
 
     if workers is None:
         workers = max(1, (os.cpu_count() or 2) - 1)
     if os.name == "nt":
         workers = min(workers, 61)
     threads = cfg.ffmpeg.threads or max(1, (os.cpu_count() or 1) // max(1, workers))
-    state = WorkerState(cfg, ff, layout, str(videos_dir), variant, int(seed), chash, threads)
-    counts = {"ok": 0, "fallido": 0}
-    if pending:
+    state = WorkerState(cfg, ff, layouts, hashes, str(videos_dir), int(seed), threads)
+    if tasks:
         if workers == 0:
             _init_worker(state)
-            with tqdm(total=len(pending), unit="video", dynamic_ncols=True) as bar:
-                for video in pending:
-                    _record(_process_one(video), layout, log, counts, bar)
+            with tqdm(total=len(tasks), unit="video", dynamic_ncols=True) as bar:
+                for task in tasks:
+                    _record(_process_one(task), layouts, log, counts, bar)
         else:
-            _run_pool(pending, state, workers, log, counts)
+            _run_pool(tasks, state, workers, log, counts)
 
-    log.info("terminado: %d generados, %d fallidos, %d omitidos", counts["ok"], counts["fallido"], skipped)
-    return {"variante": variant, "generados": counts["ok"], "fallidos": counts["fallido"],
-            "omitidos": skipped, "config_hash": chash}
+    for v, c in counts.items():
+        log.info("terminado %s: %d generados, %d fallidos, %d omitidos", v, c["generados"], c["fallidos"], c["omitidos"])
+    return counts
 
 
-def _run_pool(pending: list[SummaryVideo], state: WorkerState, workers: int,
-              log: Logger, counts: dict[str, int]) -> None:
+def _setup_logging(layouts: list[OutputLayout], level: str) -> logging.Logger:
+    """El mismo registro de ``preproc``, escrito en ``logs/`` de cada variante."""
+    log = setup_logging(layouts[0], level)
+    main = next(h for h in log.handlers if isinstance(h, logging.FileHandler))
+    name = Path(main.baseFilename).name
+    for layout in layouts[1:]:
+        handler = logging.FileHandler(layout.logs_dir / name, encoding="utf-8")
+        handler.setFormatter(main.formatter)
+        log.addHandler(handler)
+    return log
+
+
+def _run_pool(tasks: list[Task], state: WorkerState, workers: int,
+              log: logging.Logger, counts: dict[str, dict[str, Any]]) -> None:
     ctx = mp.get_context("spawn")
     with ProcessPoolExecutor(max_workers=workers, mp_context=ctx,
                              initializer=_init_worker, initargs=(state,)) as executor:
-        futures = {executor.submit(_process_one, video): video for video in pending}
+        futures = {executor.submit(_process_one, task): task for task in tasks}
         try:
             with tqdm(total=len(futures), unit="video", dynamic_ncols=True) as bar:
                 for future in as_completed(futures):
-                    video = futures[future]
+                    task = futures[future]
                     try:
                         result = future.result()
                     except BrokenProcessPool as exc:
                         raise RuntimeError("un proceso de trabajo terminó abruptamente (¿memoria insuficiente?)") from exc
                     except Exception as exc:  # noqa: BLE001
-                        result = _failure(video, f"{type(exc).__name__}: {exc}", traceback.format_exc())
-                    _record(result, state.layout, log, counts, bar)
+                        result = _failure(task, f"{type(exc).__name__}: {exc}", traceback.format_exc())
+                    _record(result, state.layouts, log, counts, bar)
         except BaseException:
             executor.shutdown(wait=False, cancel_futures=True)
             raise
@@ -169,35 +218,45 @@ def _init_worker(state: WorkerState) -> None:
     _STATE["state"] = state
 
 
-def _process_one(video: SummaryVideo) -> dict[str, Any]:
+def _process_one(task: Task) -> dict[str, Any]:
     s = _STATE["state"]
+    video = task.video
     start = time.perf_counter()
     try:
-        plan, clip_seed = plan_positions(video, s.variant, s.seed)
-        meta = build_variant_meta(video, plan, s.variant, clip_seed, s.cfg, s.config_hash, s.ff.version)
-        export_video(Path(s.videos_dir) / video.rel_path, meta, plan, s.layout, s.cfg, s.ff, s.threads)
-        return {"estado": "ok", "id": video.video_id, "ruta": video.rel_path,
-                "miniclips": len(plan.clips), "segundos": time.perf_counter() - start}
+        jobs = []
+        for variant in task.variants:
+            plan, clip_seed = plan_positions(video, variant, s.seed)
+            meta = build_variant_meta(video, plan, variant, clip_seed, s.cfg, s.config_hashes[variant], s.ff.version)
+            jobs.append(VariantJob(meta, plan, s.layouts[variant]))
+        export_video_variants(Path(s.videos_dir) / video.rel_path, jobs, s.cfg, s.ff, s.threads)
+        return {"estado": "ok", "id": video.video_id, "ruta": video.rel_path, "variantes": task.variants,
+                "miniclips": video.n_clips, "segundos": time.perf_counter() - start}
     except VideoFailed as exc:
-        return _failure(video, str(exc), "")
+        return _failure(task, str(exc), "")
     except Exception as exc:  # noqa: BLE001 - un video fallido no detiene el resto
-        return _failure(video, f"{type(exc).__name__}: {exc}", traceback.format_exc())
+        return _failure(task, f"{type(exc).__name__}: {exc}", traceback.format_exc())
 
 
-def _failure(video: SummaryVideo, reason: str, detail: str) -> dict[str, Any]:
-    return {"estado": "fallido", "id": video.video_id, "ruta": video.rel_path, "motivo": reason, "detalle": detail}
+def _failure(task: Task, reason: str, detail: str) -> dict[str, Any]:
+    return {"estado": "fallido", "id": task.video.video_id, "ruta": task.video.rel_path,
+            "variantes": task.variants, "motivo": reason, "detalle": detail}
 
 
-def _record(result: dict[str, Any], layout: OutputLayout, log: Logger, counts: dict[str, int], bar: tqdm) -> None:
-    vid = result["id"]
+def _record(result: dict[str, Any], layouts: dict[str, OutputLayout], log: logging.Logger,
+            counts: dict[str, dict[str, Any]], bar: tqdm) -> None:
+    vid, variants = result["id"], result["variantes"]
     if result["estado"] == "ok":
-        counts["ok"] += 1
-        log.info("ok %s (%d miniclips, %.1f s)", vid, result["miniclips"], result["segundos"])
+        for v in variants:
+            counts[v]["generados"] += 1
+        log.info("ok %s [%s] (%d miniclips por variante, %.1f s)",
+                 vid, ", ".join(variants), result["miniclips"], result["segundos"])
     else:
-        counts["fallido"] += 1
-        append_error(layout, vid, result["ruta"], result["motivo"])
-        log.error("fallido %s: %s", vid, result["motivo"])
+        for v in variants:
+            counts[v]["fallidos"] += 1
+            append_error(layouts[v], vid, result["ruta"], result["motivo"])
+        log.error("fallido %s [%s]: %s", vid, ", ".join(variants), result["motivo"])
         if result.get("detalle"):
             log.debug("%s\n%s", vid, result["detalle"])
     bar.update(1)
-    bar.set_postfix(ok=counts["ok"], fallidos=counts["fallido"])
+    bar.set_postfix(ok=sum(c["generados"] for c in counts.values()),
+                    fallidos=sum(c["fallidos"] for c in counts.values()))

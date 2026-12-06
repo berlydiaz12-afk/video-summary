@@ -49,16 +49,18 @@ def main(argv: list[str] | None = None) -> int:
     variants = list(VARIANTS) if args.variant == BOTH else [args.variant]
     failed = False
     try:
-        for variant in variants:
-            if args.command == "generate":
-                from .runner import generate_variant
+        if args.command == "generate":
+            from .runner import generate_variants
 
-                result = generate_variant(
-                    args.dataset, variant, args.summary, args.videos, args.output, args.config,
-                    seed=args.seed, workers=args.workers, force=args.force, log_level=args.log_level,
-                )
+            # Una sola decodificación por video para todas las variantes pedidas.
+            results = generate_variants(
+                args.dataset, variants, args.summary, args.videos, args.output, args.config,
+                seed=args.seed, workers=args.workers, force=args.force, log_level=args.log_level,
+            )
+            for variant, result in results.items():
                 print(f"{args.dataset}/{variant}: generados {result['generados']}  "
                       f"fallidos {result['fallidos']}  omitidos {result['omitidos']}")
+        for variant in variants:
             try:
                 stats = verify_variant(args.dataset, variant, args.summary, args.output, args.config,
                                        seed=args.seed)
