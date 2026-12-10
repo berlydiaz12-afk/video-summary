@@ -25,7 +25,7 @@ def build_parser() -> argparse.ArgumentParser:
     gen.add_argument("--videos", required=True,
                      help="carpeta de los videos originales (la misma --input del resumen; se une con 'ruta')")
     gen.add_argument("--workers", type=int, default=None,
-                     help="procesos (por defecto: núcleos // 2, cada uno ocupa ~2 núcleos; 0 = sin paralelismo)")
+                     help="procesos (por defecto: uno por núcleo; 0 = sin paralelismo)")
     gen.add_argument("--encoder-threads", type=int, default=ENCODER_THREADS,
                      help=f"hilos de x264 por codificador (por defecto {ENCODER_THREADS})")
     gen.add_argument("--force", action="store_true", help="regenera aunque la salida exista")

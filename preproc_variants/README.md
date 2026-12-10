@@ -36,7 +36,9 @@ python -m preproc_variants generate --dataset ldsp --variant ambas \
     --output variantes --config config.yaml --seed 2026
 ```
 
-Cada trabajador ocupa unos 2 núcleos: el decodificador más un codificador por variante. Por eso `--workers` vale por defecto `núcleos // 2`, y el decodificador usa los núcleos que sobran (`núcleos // workers − 1`, mínimo 1, salvo que `ffmpeg.threads` lo fije). En una CPU de Colab con 2 núcleos eso da 1 trabajador; poner más solo satura la CPU.
+Por defecto hay un trabajador por núcleo (`--workers`). Cada uno tiene el decodificador con `núcleos // workers` hilos, salvo que `ffmpeg.threads` lo fije, y un codificador x264 de 1 hilo por variante. La parte cara es el decodificador; los codificadores de 224 × 224 suman alrededor de un tercio más. Con un trabajador por núcleo la CPU queda llena.
+
+El tiempo total lo marca la decodificación: hay que decodificar unas 410 h de video completo (269 h de ldsp y 141 h de pornographic2k), sin ninguna GPU. En una CPU de 2 núcleos puede pasar de un día aunque la codificación ya no pese. Un entorno con más núcleos reduce el tiempo casi en proporción: por ejemplo, Colab con más RAM (8 núcleos) o un entorno con GPU usado solo por sus núcleos de CPU.
 
 Con `--variant ambas`, cada video se decodifica **una sola vez**: los miniclips de las dos variantes se extraen en la misma pasada de ffmpeg y cada uno se codifica en la carpeta de su variante. La decodificación del video completo es lo más caro, así que conviene generar siempre las dos variantes juntas.
 
@@ -67,7 +69,7 @@ Los totales de referencia se calculan desde los metas del resumen, no se escribe
 ```
 variantes/<conjunto>/<variante>/
     meta/<id>.json                               # mismo esquema que el resumen + variante, semilla,
-                                                 # solapamiento, nv_resumen, meta_resumen
+                                                 # solapamiento, nv_resumen, meta_resumen, codificacion
     miniclips/<id>/<id>_<orden:03d>.mp4
     estadisticas_<conjunto>_<variante>.json
     comparacion_nv_<conjunto>_<variante>.csv     # id, conjunto, clase, T, nv_resumen, nv_variante,

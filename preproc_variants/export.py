@@ -1,4 +1,5 @@
-"""Meta y exportación de los miniclips de una variante, con las mismas rutinas del paso 6 del resumen."""
+"""Meta y exportación de los miniclips de una variante: extracción del paso 6 del resumen y
+codificación con un solo ffmpeg por video y variante (``encoding.StreamClipWriter``)."""
 
 from __future__ import annotations
 

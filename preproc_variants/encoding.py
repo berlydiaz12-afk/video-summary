@@ -129,19 +129,23 @@ class StreamClipWriter(ClipWriter):
 
     def _command(self, width: int, height: int) -> list[str]:
         t, n = self.frames_per_clip, self.n_clips
-        pattern = self.tmp_dir / (self.video_id.replace("%", "%%") + "_%03d.mp4")  # = clip_filename
+        # = clip_filename; '%' se duplica en toda la ruta porque el muxer la trata como plantilla.
+        pattern = Path(str(self.tmp_dir).replace("%", "%%")) / (self.video_id.replace("%", "%%") + "_%03d.mp4")
         cmd = [self.ff.ffmpeg, "-hide_banner", "-v", "error", "-y",
                "-filter_threads", str(self.threads),
                "-f", "rawvideo", "-pix_fmt", "rgb24", "-video_size", f"{width}x{height}",
                "-framerate", _rate(self.fps), "-i", "pipe:0",
                "-an", "-c:v", "libx264", "-preset", self.preset, "-crf", str(self.crf),
                "-threads", str(self.threads), "-pix_fmt", "yuv420p", *_BT601_TAGS,
+               *self.ff.passthrough_args,   # ni duplicar ni descartar cuadros: n del IDR = 32·k exacto
                "-force_key_frames", f"expr:eq(mod(n,{t}),0)", "-forced-idr", "1",
                "-f", "segment", "-segment_format", "mp4",
                "-segment_format_options", "movflags=+faststart",
-               "-reset_timestamps", "1", "-segment_start_number", "0"]
-        if n > 1:
-            cmd += ["-segment_frames", ",".join(str(t * k) for k in range(1, n))]
+               "-reset_timestamps", "1", "-segment_start_number", "0",
+               # Siempre se pasa la lista (también con N_V = 1): sin ella el muxer corta por
+               # tiempo cada 2 s (segment_time por defecto) en cualquier IDR por cambio de escena.
+               # El último valor (32·N_V) nunca se alcanza: solo hay cortes en 32, 64, …
+               "-segment_frames", ",".join(str(t * k) for k in range(1, n + 1))]
         return [*cmd, str(pattern)]
 
     def _start(self, width: int, height: int) -> None:

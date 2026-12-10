@@ -120,9 +120,9 @@ def generate_variants(
     """Genera ``<output_root>/<conjunto>/<variante>/`` para cada variante, con el N_V del resumen en cada video.
 
     Cada video se decodifica una vez para todas las variantes que le falten, y cada
-    variante se codifica con un solo ffmpeg por video (ver ``encoding``). Cada trabajador
-    ocupa así ~2 núcleos (decodificador + un codificador por variante): por defecto
-    ``workers = núcleos // 2`` y el decodificador usa los núcleos sobrantes. Un video
+    variante se codifica con un solo ffmpeg por video (ver ``encoding``). Por defecto hay
+    un trabajador por núcleo, cada uno con el decodificador en ``núcleos // workers`` hilos
+    y un codificador x264 por variante. Un video
     fallido se registra en ``errores_<conjunto>_<variante>.log`` de cada variante afectada
     y no detiene el lote; la verificación posterior falla si queda alguno sin generar.
     Devuelve ``{variante: {generados, fallidos, omitidos, config_hash}}``.
@@ -166,12 +166,15 @@ def generate_variants(
     log.info("%d videos, %d por procesar (%d decodificaciones ahorradas al compartir la pasada); omitidos %s",
              len(videos), len(tasks), decodes_saved, {v: c["omitidos"] for v, c in counts.items()})
 
+    # Un trabajador ocupa ~1,3 núcleos: el decodificador (1 hilo, la parte cara) y los
+    # codificadores de 224 × 224, más livianos. Un trabajador por núcleo deja la CPU llena;
+    # con menos, el decodificador queda como único cuello de botella y sobran núcleos.
     cpus = os.cpu_count() or 2
     if workers is None:
-        workers = max(1, cpus // 2)
+        workers = cpus
     if os.name == "nt":
         workers = min(workers, 61)
-    threads = cfg.ffmpeg.threads or max(1, cpus // max(1, workers) - 1)
+    threads = cfg.ffmpeg.threads or max(1, cpus // max(1, workers))
     encoder_threads = max(1, int(encoder_threads))
     state = WorkerState(cfg, ff, layouts, hashes, str(videos_dir), int(seed), threads, encoder_threads)
     log.info("%d trabajadores; por trabajador: decodificador con %d hilos y %d codificador(es) x264 con %d hilo(s)",
