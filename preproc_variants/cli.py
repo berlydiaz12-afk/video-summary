@@ -6,6 +6,7 @@ import sys
 from preproc.config import ConfigError
 from preproc.ffmpeg_io import FfmpegError
 
+from .encoding import ENCODER_THREADS
 from .export import DEFAULT_SEED, VARIANTS
 from .summary_index import SummaryError
 
@@ -24,7 +25,9 @@ def build_parser() -> argparse.ArgumentParser:
     gen.add_argument("--videos", required=True,
                      help="carpeta de los videos originales (la misma --input del resumen; se une con 'ruta')")
     gen.add_argument("--workers", type=int, default=None,
-                     help="procesos (por defecto: núcleos − 1; 0 = sin paralelismo)")
+                     help="procesos (por defecto: núcleos // 2, cada uno ocupa ~2 núcleos; 0 = sin paralelismo)")
+    gen.add_argument("--encoder-threads", type=int, default=ENCODER_THREADS,
+                     help=f"hilos de x264 por codificador (por defecto {ENCODER_THREADS})")
     gen.add_argument("--force", action="store_true", help="regenera aunque la salida exista")
     gen.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
 
@@ -55,7 +58,8 @@ def main(argv: list[str] | None = None) -> int:
             # Una sola decodificación por video para todas las variantes pedidas.
             results = generate_variants(
                 args.dataset, variants, args.summary, args.videos, args.output, args.config,
-                seed=args.seed, workers=args.workers, force=args.force, log_level=args.log_level,
+                seed=args.seed, workers=args.workers, encoder_threads=args.encoder_threads,
+                force=args.force, log_level=args.log_level,
             )
             for variant, result in results.items():
                 print(f"{args.dataset}/{variant}: generados {result['generados']}  "

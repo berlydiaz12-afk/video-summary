@@ -13,10 +13,11 @@ from typing import Any, Sequence
 from preproc.config import Config
 from preproc.ffmpeg_io import FfmpegInfo, probe
 from preproc.pipeline import iter_miniclip_frames
-from preproc.storage import ClipWriter, OutputLayout, is_done
+from preproc.storage import OutputLayout, is_done
 from preproc.structs import Miniclip, VideoFailed
 
 from ._version import __version__ as VARIANTS_VERSION
+from .encoding import ENCODER_THREADS, StreamClipWriter
 from .positions import (
     FRAMES_PER_CLIP,
     STRIDE,
@@ -45,7 +46,7 @@ COUNT_KEYS = (
     "ventanas_candidatas", "ventanas_conservadas", "ventanas_descartadas",
 )
 # Campos que dependen del entorno de codificación y no de las posiciones.
-ENVIRONMENT_KEYS = ("salida", "ffmpeg")
+ENVIRONMENT_KEYS = ("salida", "ffmpeg", "codificacion")
 
 _NAME = re.compile(r"[A-Za-z0-9._-]+")
 
@@ -144,7 +145,7 @@ def build_variant_meta(
 
 
 def comparable_meta(meta: dict[str, Any]) -> dict[str, Any]:
-    """Meta sin los campos que dependen del entorno (``salida``, ``ffmpeg``): solo lo que fijan las posiciones."""
+    """Meta sin los campos que dependen del entorno (``ENVIRONMENT_KEYS``): solo lo que fijan las posiciones."""
     return {k: v for k, v in meta.items() if k not in ENVIRONMENT_KEYS}
 
 
@@ -170,9 +171,10 @@ def export_video(
     cfg: Config,
     ff: FfmpegInfo,
     threads: int = 0,
+    encoder_threads: int = ENCODER_THREADS,
 ) -> None:
     """Exporta una sola variante de un video (ver ``export_video_variants``)."""
-    export_video_variants(video_path, [VariantJob(meta, plan, layout)], cfg, ff, threads)
+    export_video_variants(video_path, [VariantJob(meta, plan, layout)], cfg, ff, threads, encoder_threads)
 
 
 def export_video_variants(
@@ -181,14 +183,17 @@ def export_video_variants(
     cfg: Config,
     ff: FfmpegInfo,
     threads: int = 0,
+    encoder_threads: int = ENCODER_THREADS,
 ) -> None:
     """Exporta varias variantes de un video con **una sola** decodificación.
 
     Los miniclips de todas las variantes se piden juntos a ``iter_miniclip_frames`` (la
-    misma extracción del resumen: ``fps=25,select=…``, escalado y RGB) y cada uno se
-    codifica con el ``ClipWriter`` de su variante. Se ordenan por su último cuadro, que
-    es el orden en que la extracción los completa, para que ningún cuadro quede en
-    memoria más de lo necesario. Dentro de cada variante el orden sigue siendo 0, 1, 2…
+    misma extracción del resumen: ``fps=25,select=…``, escalado y RGB, con ``threads``
+    hilos) y cada uno pasa al ``StreamClipWriter`` de su variante: un solo ffmpeg por
+    variante (x264 con ``encoder_threads`` hilos) que codifica mientras se sigue
+    decodificando. Se ordenan por su último cuadro, que es el orden en que la extracción
+    los completa, para que ningún cuadro quede en memoria más de lo necesario. Dentro de
+    cada variante el orden sigue siendo 0, 1, 2…
 
     Cada variante escribe ``miniclips/<id>/<id>_<orden>.mp4`` y ``meta/<id>.json`` en su
     carpeta; si algo falla, ninguna variante sin publicar queda a medias.
@@ -220,7 +225,10 @@ def export_video_variants(
     with ExitStack() as stack:
         writers = [
             stack.enter_context(
-                ClipWriter(job.layout, job.meta["id"], ff, crf=cfg.output.crf, preset=cfg.output.preset)
+                StreamClipWriter(job.layout, job.meta["id"], ff,
+                                 n_clips=len(job.plan.clips), frames_per_clip=FRAMES_PER_CLIP,
+                                 fps=_common_fps(cfg, job.plan), crf=cfg.output.crf,
+                                 preset=cfg.output.preset, threads=encoder_threads)
             )
             for job in jobs
         ]
@@ -244,6 +252,14 @@ def is_video_done(layout: OutputLayout, video: SummaryVideo, config_hash: str) -
         )
     except (OSError, ValueError, KeyError, TypeError):
         return False
+
+
+def _common_fps(cfg: Config, plan: PositionPlan) -> float:
+    """fps de reproducción, común a todos los miniclips de la variante (un codificador por video)."""
+    rates = {playback_fps(cfg, clip) for clip in plan.clips}
+    if len(rates) != 1:
+        raise ValueError(f"los miniclips de un video deben compartir el fps de reproducción, hay {sorted(rates)}")
+    return rates.pop()
 
 
 def _clip_meta(order: int, clip: ClipPlan, variant: str, fps: int) -> dict[str, Any]:

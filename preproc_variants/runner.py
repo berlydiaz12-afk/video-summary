@@ -1,7 +1,8 @@
 """Generación de las variantes para todos los videos de un conjunto (en paralelo y reanudable).
 
 Cada video se decodifica **una sola vez** para todas las variantes que le falten:
-``export_video_variants`` reparte los miniclips extraídos entre las carpetas de cada variante.
+``export_video_variants`` reparte los miniclips extraídos entre las carpetas de cada
+variante, con un solo codificador ffmpeg por variante y video.
 """
 
 from __future__ import annotations
@@ -39,6 +40,7 @@ from .export import (
     variant_config_hash,
     variant_layout,
 )
+from .encoding import ENCODER_THREADS
 from .summary_index import SummaryVideo, config_hash_groups, load_summary
 
 
@@ -56,7 +58,8 @@ class WorkerState:
     config_hashes: dict[str, str]
     videos_dir: str
     seed: int
-    threads: int
+    threads: int           # hilos del decodificador
+    encoder_threads: int   # hilos de x264 por codificador
 
 
 _STATE: dict[str, WorkerState] = {}
@@ -110,12 +113,16 @@ def generate_variants(
     *,
     seed: int = DEFAULT_SEED,
     workers: int | None = None,
+    encoder_threads: int = ENCODER_THREADS,
     force: bool = False,
     log_level: str = "INFO",
 ) -> dict[str, dict[str, Any]]:
     """Genera ``<output_root>/<conjunto>/<variante>/`` para cada variante, con el N_V del resumen en cada video.
 
-    Cada video se decodifica una vez para todas las variantes que le falten. Un video
+    Cada video se decodifica una vez para todas las variantes que le falten, y cada
+    variante se codifica con un solo ffmpeg por video (ver ``encoding``). Cada trabajador
+    ocupa así ~2 núcleos (decodificador + un codificador por variante): por defecto
+    ``workers = núcleos // 2`` y el decodificador usa los núcleos sobrantes. Un video
     fallido se registra en ``errores_<conjunto>_<variante>.log`` de cada variante afectada
     y no detiene el lote; la verificación posterior falla si queda alguno sin generar.
     Devuelve ``{variante: {generados, fallidos, omitidos, config_hash}}``.
@@ -159,12 +166,16 @@ def generate_variants(
     log.info("%d videos, %d por procesar (%d decodificaciones ahorradas al compartir la pasada); omitidos %s",
              len(videos), len(tasks), decodes_saved, {v: c["omitidos"] for v, c in counts.items()})
 
+    cpus = os.cpu_count() or 2
     if workers is None:
-        workers = max(1, (os.cpu_count() or 2) - 1)
+        workers = max(1, cpus // 2)
     if os.name == "nt":
         workers = min(workers, 61)
-    threads = cfg.ffmpeg.threads or max(1, (os.cpu_count() or 1) // max(1, workers))
-    state = WorkerState(cfg, ff, layouts, hashes, str(videos_dir), int(seed), threads)
+    threads = cfg.ffmpeg.threads or max(1, cpus // max(1, workers) - 1)
+    encoder_threads = max(1, int(encoder_threads))
+    state = WorkerState(cfg, ff, layouts, hashes, str(videos_dir), int(seed), threads, encoder_threads)
+    log.info("%d trabajadores; por trabajador: decodificador con %d hilos y %d codificador(es) x264 con %d hilo(s)",
+             max(1, workers), threads, len(variants), encoder_threads)
     if tasks:
         if workers == 0:
             _init_worker(state)
@@ -228,7 +239,7 @@ def _process_one(task: Task) -> dict[str, Any]:
             plan, clip_seed = plan_positions(video, variant, s.seed)
             meta = build_variant_meta(video, plan, variant, clip_seed, s.cfg, s.config_hashes[variant], s.ff.version)
             jobs.append(VariantJob(meta, plan, s.layouts[variant]))
-        export_video_variants(Path(s.videos_dir) / video.rel_path, jobs, s.cfg, s.ff, s.threads)
+        export_video_variants(Path(s.videos_dir) / video.rel_path, jobs, s.cfg, s.ff, s.threads, s.encoder_threads)
         return {"estado": "ok", "id": video.video_id, "ruta": video.rel_path, "variantes": task.variants,
                 "miniclips": video.n_clips, "segundos": time.perf_counter() - start}
     except VideoFailed as exc:

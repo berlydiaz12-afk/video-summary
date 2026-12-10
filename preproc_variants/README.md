@@ -7,7 +7,16 @@ Genera, para cada video, **el mismo número de miniclips N_V que el resumen** (`
 
 Se usa el video completo decodificado a 25 fps (índices 0 … T−1, T = `cuadros.paso1`), sin filtrado, TransNet ni pHash. Cada miniclip tiene 32 cuadros con r = 2 (L = 64). Con 32 ≤ T < 64 se usa r = 1, y con T < 32 el respaldo del resumen (`preproc.selection.uniform_indices`).
 
-La extracción y la codificación son las del resumen (`preproc.pipeline.iter_miniclip_frames` + `preproc.storage.ClipWriter`): 224 × 224, H.264 yuv420p, con el crf y el preset de `config.yaml`, y 25 / r fps de reproducción. Antes de empezar se comprueba que ese formato coincide con el `salida.formato` de los metas del resumen.
+La extracción es la del resumen (`preproc.pipeline.iter_miniclip_frames`). El formato de salida también: 224 × 224, H.264 yuv420p (BT.601), con el crf y el preset de `config.yaml`, 25 / r fps de reproducción y un mp4 por miniclip. Antes de empezar se comprueba que ese formato coincide con el `salida.formato` de los metas del resumen.
+
+La codificación es distinta en un punto (`encoding.StreamClipWriter`). El resumen lanzaba un ffmpeg por miniclip, y arrancar el proceso más inicializar x264 costaba más que codificar los 32 cuadros. Aquí cada video y variante usa **un solo** ffmpeg:
+
+- recibe los miniclips seguidos y fuerza un IDR cada 32 cuadros, así que cada miniclip es una GOP cerrada e independiente;
+- el muxer `segment` corta en esos IDR y escribe `<id>_000.mp4`, `<id>_001.mp4`…;
+- x264 usa 1 hilo (`--encoder-threads`), porque el paralelismo lo dan los trabajadores;
+- un hilo aparte alimenta al codificador mientras se sigue decodificando.
+
+Al cerrar se comprueba en cada mp4 (caja `stsz`) que tiene exactamente 32 cuadros. Los archivos no son idénticos bit a bit a los de un ffmpeg por miniclip, porque el estado interno de x264 continúa entre miniclips, pero la configuración y la calidad (crf) son las mismas. El meta lo registra en `codificacion`.
 
 ## Requisitos
 
@@ -20,16 +29,18 @@ Instala el paquete `preproc` desde `preprocesamiento/` con `pip install -e prepr
 ```bash
 python -m preproc_variants generate --dataset pornographic2k --variant ambas \
     --summary resumen/pornographic2k --videos /content/pornography2k \
-    --output variantes --config config.yaml --seed 2026 --workers 8
+    --output variantes --config config.yaml --seed 2026
 
 python -m preproc_variants generate --dataset ldsp --variant ambas \
     --summary resumen/ldsp --videos /content/lspd \
-    --output variantes --config config.yaml --seed 2026 --workers 8
+    --output variantes --config config.yaml --seed 2026
 ```
+
+Cada trabajador ocupa unos 2 núcleos: el decodificador más un codificador por variante. Por eso `--workers` vale por defecto `núcleos // 2`, y el decodificador usa los núcleos que sobran (`núcleos // workers − 1`, mínimo 1, salvo que `ffmpeg.threads` lo fije). En una CPU de Colab con 2 núcleos eso da 1 trabajador; poner más solo satura la CPU.
 
 Con `--variant ambas`, cada video se decodifica **una sola vez**: los miniclips de las dos variantes se extraen en la misma pasada de ffmpeg y cada uno se codifica en la carpeta de su variante. La decodificación del video completo es lo más caro, así que conviene generar siempre las dos variantes juntas.
 
-`generate` se puede reanudar: si un video ya tiene su meta con el mismo `config_hash`, N_V correcto y todos sus mp4, se omite. Con `--force` se regenera. Al terminar cada variante se ejecuta la verificación.
+`generate` se puede reanudar: si un video ya tiene su meta con el mismo `config_hash`, N_V correcto y todos sus mp4, se omite. Con `--force` se regenera. La versión 0.2.0 cambió la codificación y con ella el `config_hash`, así que los videos generados con la 0.1.0 se vuelven a generar; si mezclaran las dos codificaciones, la comparación con el resumen quedaría menos limpia. Al terminar cada variante se ejecuta la verificación.
 
 ## Solo verificar
 

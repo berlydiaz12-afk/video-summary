@@ -12,6 +12,7 @@ from preproc.storage import OutputLayout, write_json_atomic
 
 from .export import (
     DEFAULT_SEED,
+    ENVIRONMENT_KEYS,
     RANDOM,
     build_variant_meta,
     comparable_meta,
@@ -248,7 +249,7 @@ def _check_video(
     expected_meta = build_variant_meta(video, plan_a, variant, seed_a, cfg, chash)
     if comparable_meta(meta) != comparable_meta(expected_meta):
         diff = sorted(k for k in set(meta) | set(expected_meta)
-                      if k not in ("salida", "ffmpeg") and meta.get(k) != expected_meta.get(k))
+                      if k not in ENVIRONMENT_KEYS and meta.get(k) != expected_meta.get(k))
         issues.append(f"el meta no coincide con el recalculado (campos: {', '.join(diff)})")
     return issues, size
 
