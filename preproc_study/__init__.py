@@ -18,6 +18,6 @@ from .frame_store import FrameStore
 from .phash_view import hash_bits, phash_stages
 from .study import PROCEDURES, VideoStudy
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 __all__ = ["FrameStore", "PROCEDURES", "VideoStudy", "__version__", "hash_bits", "phash_stages"]

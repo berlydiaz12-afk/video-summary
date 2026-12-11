@@ -31,6 +31,7 @@ from . import (
     views_decoding,
     views_filtering,
     views_miniclips,
+    views_prediction,
     views_redundancy,
     views_shots,
     views_swin,
@@ -308,6 +309,15 @@ class VideoStudy:
     def show_swin_input(self, **kw: Any) -> None:
         self._need("swin_input")
         views_swin.show(self, **kw)
+
+    def show_prediction(self, clips: np.ndarray, clip_probs: np.ndarray, threshold: float = 0.5,
+                        class_names: Sequence[str] = ("no_explicito", "explicito"), **kw: Any) -> None:
+        """Predicción del modelo: cada miniclip con su probabilidad y el promedio que decide el video.
+
+        ``clips``: uint8 (K, T, H, W, 3) en el orden de ``swin_input``; ``clip_probs``: (K, 2)
+        (``vswin.predict_clips(...).clip_probs``)."""
+        self._need("swin_input")
+        views_prediction.show(self, clips, clip_probs, threshold, class_names, **kw)
 
     def show_frames(self, indices: Sequence[int], cols: int = 6) -> None:
         """Cuadros arbitrarios de la línea de tiempo con su estado en cada procedimiento."""
